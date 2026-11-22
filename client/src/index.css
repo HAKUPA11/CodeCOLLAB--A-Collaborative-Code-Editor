@@ -1,0 +1,64 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+@layer base {
+  * {
+    border-color: #27272a;
+  }
+  body {
+    background-color: #09090b;
+    color: #fafafa;
+    font-feature-settings: "rlig" 1, "calt" 1;
+  }
+}
+
+/* Custom Minimalist Dark Scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #27272a;
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #3f3f46;
+}
+
+/* Yjs Collaborative Remote Selection & Cursor Badges (Used in Monaco) */
+.yRemoteSelection {
+  opacity: 0.35;
+  border-radius: 2px;
+}
+
+.yRemoteSelectionHead {
+  position: absolute;
+  box-sizing: border-box;
+  height: 100%;
+  border-left: 2px solid;
+}
+
+.yRemoteSelectionHead::after {
+  position: absolute;
+  top: -1.25rem;
+  left: -2px;
+  padding: 0 4px;
+  font-size: 10px;
+  font-family: 'JetBrains Mono', monospace;
+  font-weight: 600;
+  line-height: 14px;
+  border-radius: 3px;
+  white-space: nowrap;
+  pointer-events: none;
+  user-select: none;
+  z-index: 50;
+  color: #09090b;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.4);
+}
