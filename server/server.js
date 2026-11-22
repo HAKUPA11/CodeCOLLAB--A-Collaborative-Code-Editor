@@ -60,14 +60,9 @@ const roomRoutes = require('./routes/rooms');
 app.use('/api/auth', authRoutes);
 app.use('/api/rooms', roomRoutes);
 
-// Socket.io connection handler placeholder (will be fully expanded in Stage 3 & 6)
-io.on('connection', (socket) => {
-  console.log(`[Socket.io] Client connected: ${socket.id}`);
-
-  socket.on('disconnect', () => {
-    console.log(`[Socket.io] Client disconnected: ${socket.id}`);
-  });
-});
+// Socket.io Real-Time Room & Yjs Handlers
+const { initializeRoomSocket } = require('./socket/roomSocket');
+initializeRoomSocket(io);
 
 // 404 Handler
 app.use((req, res) => {
