@@ -33,6 +33,7 @@ async function getOrCreateRoomData(roomId) {
     doc: yDoc,
     saveTimeout: null,
     participants: new Map(),
+    voiceMembers: new Set(), // socketId set for active WebRTC voice peers
     hostSocketId: null,
     dbRoom: dbRoom || null
   };
@@ -338,6 +339,102 @@ function initializeRoomSocket(io) {
       }
     });
 
+    // ==========================================
+    // WebRTC Peer-to-Peer Voice Chat Signaling
+    // ==========================================
+
+    // Voice Join event
+    socket.on('voice-join', ({ roomId }) => {
+      const targetRoomId = (roomId || currentRoomId)?.trim().toUpperCase();
+      if (!targetRoomId || !activeRooms.has(targetRoomId)) return;
+
+      const roomData = activeRooms.get(targetRoomId);
+      const participant = roomData.participants.get(socket.id);
+
+      // Send list of existing voice members to the joining peer
+      const existingVoicePeers = Array.from(roomData.voiceMembers)
+        .filter((sid) => sid !== socket.id)
+        .map((sid) => ({
+          socketId: sid,
+          participant: roomData.participants.get(sid)
+        }));
+
+      socket.emit('voice-existing-peers', existingVoicePeers);
+
+      // Add joining user to voice members set
+      roomData.voiceMembers.add(socket.id);
+
+      // Notify existing voice members that a new peer joined
+      socket.to(targetRoomId).emit('voice-peer-joined', {
+        socketId: socket.id,
+        participant
+      });
+
+      console.log(`[WebRTC Voice] User '${participant?.name || socket.id}' joined voice in room: ${targetRoomId}`);
+    });
+
+    // WebRTC SDP Offer forwarding
+    socket.on('voice-offer', ({ targetSocketId, offer }) => {
+      io.to(targetSocketId).emit('voice-receive-offer', {
+        senderSocketId: socket.id,
+        offer
+      });
+    });
+
+    // WebRTC SDP Answer forwarding
+    socket.on('voice-answer', ({ targetSocketId, answer }) => {
+      io.to(targetSocketId).emit('voice-receive-answer', {
+        senderSocketId: socket.id,
+        answer
+      });
+    });
+
+    // WebRTC ICE Candidate forwarding
+    socket.on('voice-ice-candidate', ({ targetSocketId, candidate }) => {
+      io.to(targetSocketId).emit('voice-receive-ice-candidate', {
+        senderSocketId: socket.id,
+        candidate
+      });
+    });
+
+    // Web Audio API active-speaker state broadcast
+    socket.on('voice-speaking', ({ roomId, isSpeaking }) => {
+      const targetRoomId = (roomId || currentRoomId)?.trim().toUpperCase();
+      if (!targetRoomId) return;
+
+      socket.to(targetRoomId).emit('voice-peer-speaking', {
+        socketId: socket.id,
+        isSpeaking: !!isSpeaking
+      });
+    });
+
+    // Voice mute & deafen state broadcast
+    socket.on('voice-state', ({ roomId, isMuted, isDeafened }) => {
+      const targetRoomId = (roomId || currentRoomId)?.trim().toUpperCase();
+      if (!targetRoomId) return;
+
+      socket.to(targetRoomId).emit('voice-peer-state', {
+        socketId: socket.id,
+        isMuted: !!isMuted,
+        isDeafened: !!isDeafened
+      });
+    });
+
+    // Voice Leave event
+    socket.on('voice-leave', ({ roomId }) => {
+      const targetRoomId = (roomId || currentRoomId)?.trim().toUpperCase();
+      if (!targetRoomId || !activeRooms.has(targetRoomId)) return;
+
+      const roomData = activeRooms.get(targetRoomId);
+      roomData.voiceMembers.delete(socket.id);
+
+      socket.to(targetRoomId).emit('voice-peer-left', {
+        socketId: socket.id
+      });
+
+      console.log(`[WebRTC Voice] User '${socket.id}' left voice in room: ${targetRoomId}`);
+    });
+
     // Disconnect event
     socket.on('disconnect', async () => {
       if (!currentRoomId || !activeRooms.has(currentRoomId)) return;
@@ -346,6 +443,10 @@ function initializeRoomSocket(io) {
       const participant = roomData.participants.get(socket.id);
 
       roomData.participants.delete(socket.id);
+      if (roomData.voiceMembers) {
+        roomData.voiceMembers.delete(socket.id);
+        socket.to(currentRoomId).emit('voice-peer-left', { socketId: socket.id });
+      }
 
       // Remove remote cursor for others
       socket.to(currentRoomId).emit('awareness-remove', { socketId: socket.id });

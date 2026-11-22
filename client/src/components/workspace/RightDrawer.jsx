@@ -22,7 +22,10 @@ export default function RightDrawer({
   onChangeRole,
   isHost = false,
   currentSocketId,
-  currentUserId
+  currentUserId,
+  speakingPeers = new Set(),
+  voicePeers = [],
+  isInVoice = false
 }) {
   const [activeTab, setActiveTab] = useState('participants'); // 'participants' | 'chat'
   const [chatInput, setChatInput] = useState('');
@@ -102,6 +105,8 @@ export default function RightDrawer({
             {participants.map((p) => {
               const isMe = p.socketId === currentSocketId;
               const isTargetHost = p.role === 'host';
+              const isSpeaking = speakingPeers.has(p.socketId);
+              const inVoice = voicePeers.some((vp) => vp.socketId === p.socketId) || (isMe && isInVoice);
 
               return (
                 <div
@@ -110,13 +115,23 @@ export default function RightDrawer({
                 >
                   <div className="flex items-center justify-between">
                     <div className="flex items-center gap-2 min-w-0">
-                      {/* Avatar Dot */}
+                      {/* Avatar Dot with Active-Speaker Glow Ring */}
                       <div
-                        className="w-3 h-3 rounded-full shrink-0 shadow-sm"
+                        className={`w-3.5 h-3.5 rounded-full shrink-0 transition-all ${
+                          isSpeaking
+                            ? 'ring-2 ring-emerald-500 shadow-[0_0_10px_rgba(16,185,129,0.7)] scale-110'
+                            : inVoice
+                            ? 'ring-1 ring-emerald-500/40'
+                            : ''
+                        }`}
                         style={{ backgroundColor: p.avatarColor || '#3b82f6' }}
                       />
-                      <span className="text-xs font-medium text-zinc-200 truncate">
-                        {p.name} {isMe && <span className="text-zinc-500 font-mono">(You)</span>}
+                      <span className="text-xs font-medium text-zinc-200 truncate flex items-center gap-1.5">
+                        <span>{p.name}</span>
+                        {isMe && <span className="text-zinc-500 font-mono text-[10px]">(You)</span>}
+                        {isSpeaking && (
+                          <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping"></span>
+                        )}
                       </span>
                     </div>
 

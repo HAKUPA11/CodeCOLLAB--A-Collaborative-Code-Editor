@@ -2,11 +2,13 @@ import React, { useState, useEffect } from 'react';
 import { useParams, Link, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useCollaborativeEditor } from '../hooks/useCollaborativeEditor';
+import { useVoiceChat } from '../hooks/useVoiceChat';
 import CollaborativeEditor from '../components/workspace/CollaborativeEditor';
 import RightDrawer from '../components/workspace/RightDrawer';
 import SharedTerminal from '../components/workspace/SharedTerminal';
 import FileTabBar from '../components/workspace/FileTabBar';
 import WebPlayground from '../components/workspace/WebPlayground';
+import VoiceControlBar from '../components/workspace/VoiceControlBar';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
 import {
@@ -16,16 +18,7 @@ import {
   Copy,
   Check,
   Save,
-  MessageSquare,
-  Users,
-  Mic,
-  MicOff,
-  Headphones,
-  Radio,
-  Play,
-  RotateCcw,
-  Sliders,
-  ChevronDown
+  Users
 } from 'lucide-react';
 
 export default function WorkspacePage() {
@@ -117,6 +110,21 @@ export default function WorkspacePage() {
     runCode,
     clearTerminal
   } = useCollaborativeEditor({ roomId, user });
+
+  // P2P Voice Chat hook (WebRTC + Web Audio API)
+  const {
+    isInVoice,
+    isConnecting: isVoiceConnecting,
+    isMuted,
+    isDeafened,
+    voicePeers,
+    speakingPeers,
+    voiceError,
+    joinVoice,
+    leaveVoice,
+    toggleMute,
+    toggleDeafen
+  } = useVoiceChat({ socket, roomId, user });
 
   // Copy room code to clipboard
   const handleCopyCode = () => {
@@ -260,24 +268,45 @@ export default function WorkspacePage() {
 
         {/* Right Section: Avatars, Voice controls, Save Snapshot, Drawer Toggle */}
         <div className="flex items-center gap-2.5">
-          {/* Active Voice / Participant Avatars row with active-speaker rings */}
+          {/* Active Participant Avatars with dynamic Active-Speaker green rings */}
           <div className="hidden lg:flex items-center -space-x-1.5 overflow-hidden">
-            {participants.slice(0, 4).map((p) => (
-              <div
-                key={p.socketId}
-                className="inline-block h-6 w-6 rounded-full ring-2 ring-emerald-500/80 bg-zinc-900 text-[10px] font-mono font-bold text-white flex items-center justify-center shrink-0 border border-zinc-950"
-                style={{ backgroundColor: p.avatarColor || '#3b82f6' }}
-                title={`${p.name} (${p.role})`}
-              >
-                {p.name.slice(0, 2).toUpperCase()}
-              </div>
-            ))}
+            {participants.slice(0, 4).map((p) => {
+              const speaking = speakingPeers.has(p.socketId);
+              return (
+                <div
+                  key={p.socketId}
+                  className={`inline-flex h-6 w-6 rounded-full text-[10px] font-mono font-bold text-white items-center justify-center shrink-0 border border-zinc-950 transition-all ${
+                    speaking
+                      ? 'ring-2 ring-emerald-500 shadow-[0_0_8px_rgba(16,185,129,0.6)]'
+                      : 'ring-1 ring-zinc-800'
+                  }`}
+                  style={{ backgroundColor: p.avatarColor || '#3b82f6' }}
+                  title={`${p.name} (${p.role})${speaking ? ' — Speaking' : ''}`}
+                >
+                  {p.name.slice(0, 2).toUpperCase()}
+                </div>
+              );
+            })}
             {participants.length > 4 && (
-              <div className="inline-block h-6 w-6 rounded-full bg-zinc-800 text-[10px] font-mono text-zinc-400 flex items-center justify-center border border-zinc-950">
+              <div className="inline-flex h-6 w-6 rounded-full bg-zinc-800 text-[10px] font-mono text-zinc-400 items-center justify-center border border-zinc-950">
                 +{participants.length - 4}
               </div>
             )}
           </div>
+
+          {/* P2P Voice Chat Control Bar */}
+          <VoiceControlBar
+            isInVoice={isInVoice}
+            isConnecting={isVoiceConnecting}
+            isMuted={isMuted}
+            isDeafened={isDeafened}
+            voicePeers={voicePeers}
+            voiceError={voiceError}
+            onJoinVoice={joinVoice}
+            onLeaveVoice={leaveVoice}
+            onToggleMute={toggleMute}
+            onToggleDeafen={toggleDeafen}
+          />
 
           {/* Manual Save Snapshot CTA */}
           <Button
@@ -385,6 +414,9 @@ export default function WorkspacePage() {
           isHost={isHost}
           currentSocketId={socket?.id}
           currentUserId={user?._id}
+          speakingPeers={speakingPeers}
+          voicePeers={voicePeers}
+          isInVoice={isInVoice}
         />
       </div>
     </div>
