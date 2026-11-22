@@ -56,7 +56,9 @@ app.get('/api/health', (req, res) => {
 
 // Routes
 const authRoutes = require('./routes/auth');
+const roomRoutes = require('./routes/rooms');
 app.use('/api/auth', authRoutes);
+app.use('/api/rooms', roomRoutes);
 
 // Socket.io connection handler placeholder (will be fully expanded in Stage 3 & 6)
 io.on('connection', (socket) => {
