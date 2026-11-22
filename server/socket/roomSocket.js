@@ -1,5 +1,5 @@
 const Y = require('yjs');
-const { Room } = require('../models/Room');
+const { Room, DEFAULT_WEB_FILES } = require('../models/Room');
 const { executeCode } = require('../utils/codeExecutor');
 
 // Active rooms cache: roomId -> { doc, saveTimeout, participants: Map<socketId, participantData>, hostSocketId }
@@ -17,10 +17,17 @@ async function getOrCreateRoomData(roomId) {
   const dbRoom = await Room.findOne({ roomId });
   const yDoc = new Y.Doc();
 
-  // Initialize with persisted code
+  // Initialize compiler code
   const initialCode = dbRoom?.compilerCode || '';
-  const yText = yDoc.getText('monaco');
-  yText.insert(0, initialCode);
+  yDoc.getText('monaco').insert(0, initialCode);
+
+  // Initialize Web Dev Playground multi-file texts
+  const webFiles = dbRoom?.webFiles || DEFAULT_WEB_FILES;
+  yDoc.getText('html').insert(0, webFiles.html || DEFAULT_WEB_FILES.html);
+  yDoc.getText('css').insert(0, webFiles.css || DEFAULT_WEB_FILES.css);
+  yDoc.getText('js').insert(0, webFiles.js || DEFAULT_WEB_FILES.js);
+  yDoc.getText('appJsx').insert(0, webFiles.appJsx || DEFAULT_WEB_FILES.appJsx);
+  yDoc.getText('indexCss').insert(0, webFiles.indexCss || DEFAULT_WEB_FILES.indexCss);
 
   const roomData = {
     doc: yDoc,
@@ -38,8 +45,22 @@ async function getOrCreateRoomData(roomId) {
     roomData.saveTimeout = setTimeout(async () => {
       try {
         const currentCode = yDoc.getText('monaco').toString();
-        await Room.updateOne({ roomId }, { compilerCode: currentCode });
-        console.log(`[MongoDB Auto-Save] Room ${roomId} flushed successfully (length: ${currentCode.length})`);
+        const currentWebFiles = {
+          html: yDoc.getText('html').toString(),
+          css: yDoc.getText('css').toString(),
+          js: yDoc.getText('js').toString(),
+          appJsx: yDoc.getText('appJsx').toString(),
+          indexCss: yDoc.getText('indexCss').toString()
+        };
+
+        await Room.updateOne(
+          { roomId },
+          {
+            compilerCode: currentCode,
+            webFiles: currentWebFiles
+          }
+        );
+        console.log(`[MongoDB Auto-Save] Room ${roomId} flushed successfully (compiler + web files)`);
       } catch (err) {
         console.error(`[MongoDB Auto-Save Error] Room ${roomId}:`, err);
       }
@@ -64,7 +85,21 @@ async function flushRoomToDB(roomId) {
 
   try {
     const currentCode = roomData.doc.getText('monaco').toString();
-    await Room.updateOne({ roomId }, { compilerCode: currentCode });
+    const currentWebFiles = {
+      html: roomData.doc.getText('html').toString(),
+      css: roomData.doc.getText('css').toString(),
+      js: roomData.doc.getText('js').toString(),
+      appJsx: roomData.doc.getText('appJsx').toString(),
+      indexCss: roomData.doc.getText('indexCss').toString()
+    };
+
+    await Room.updateOne(
+      { roomId },
+      {
+        compilerCode: currentCode,
+        webFiles: currentWebFiles
+      }
+    );
     console.log(`[MongoDB Final Flush] Room ${roomId} saved before unload.`);
   } catch (err) {
     console.error(`[MongoDB Final Flush Error] Room ${roomId}:`, err);

@@ -5,6 +5,8 @@ import { useCollaborativeEditor } from '../hooks/useCollaborativeEditor';
 import CollaborativeEditor from '../components/workspace/CollaborativeEditor';
 import RightDrawer from '../components/workspace/RightDrawer';
 import SharedTerminal from '../components/workspace/SharedTerminal';
+import FileTabBar from '../components/workspace/FileTabBar';
+import WebPlayground from '../components/workspace/WebPlayground';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
 import {
@@ -21,7 +23,9 @@ import {
   Headphones,
   Radio,
   Play,
-  RotateCcw
+  RotateCcw,
+  Sliders,
+  ChevronDown
 } from 'lucide-react';
 
 export default function WorkspacePage() {
@@ -102,7 +106,10 @@ export default function WorkspacePage() {
     isExecuting,
     executingRunner,
     terminalOutput,
+    activeFile,
+    webFilesContent,
     handleEditorMount,
+    switchActiveFile,
     sendMessage,
     changeRole,
     saveSnapshot,
@@ -157,25 +164,92 @@ export default function WorkspacePage() {
           </div>
         </div>
 
-        {/* Center Section: Mode & Language Info */}
+        {/* Center Section: Mode & Language Switcher */}
         <div className="hidden md:flex items-center gap-2">
-          <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-zinc-800 bg-zinc-900/60 text-xs font-mono">
-            {currentMode === 'compiler' ? (
-              <>
+          {isHost ? (
+            <div className="flex items-center gap-1.5 p-1 rounded-md border border-zinc-800 bg-zinc-900/60 text-xs font-mono">
+              <button
+                type="button"
+                onClick={() => {
+                  switchMode('compiler', currentLanguage, roomMetadata?.webTemplate);
+                  switchActiveFile('monaco');
+                }}
+                className={`flex items-center gap-1.5 px-2 py-0.5 rounded transition-colors ${
+                  currentMode === 'compiler'
+                    ? 'bg-zinc-800 text-zinc-100 font-semibold'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+                title="Switch to Local Compiler Mode"
+              >
                 <Terminal className="w-3 h-3 text-emerald-400" />
-                <span className="text-zinc-300 uppercase">{currentLanguage}</span>
-                <span className="text-zinc-600">|</span>
-                <span className="text-zinc-500 text-[11px]">Local Runner</span>
-              </>
-            ) : (
-              <>
+                <span>Compiler</span>
+              </button>
+
+              <button
+                type="button"
+                onClick={() => {
+                  const tmpl = roomMetadata?.webTemplate || 'vanilla';
+                  switchMode('webdev', currentLanguage, tmpl);
+                  switchActiveFile(tmpl === 'react-tailwind' ? 'appJsx' : 'html');
+                }}
+                className={`flex items-center gap-1.5 px-2 py-0.5 rounded transition-colors ${
+                  currentMode === 'webdev'
+                    ? 'bg-zinc-800 text-zinc-100 font-semibold'
+                    : 'text-zinc-400 hover:text-zinc-200'
+                }`}
+                title="Switch to Live Web Playground"
+              >
                 <Globe className="w-3 h-3 text-cyan-400" />
-                <span className="text-zinc-300 uppercase">{roomMetadata?.webTemplate || 'VANILLA'}</span>
-                <span className="text-zinc-600">|</span>
-                <span className="text-zinc-500 text-[11px]">Playground</span>
-              </>
-            )}
-          </div>
+                <span>Playground</span>
+              </button>
+
+              {currentMode === 'compiler' ? (
+                <select
+                  value={currentLanguage}
+                  onChange={(e) => switchMode('compiler', e.target.value, roomMetadata?.webTemplate)}
+                  className="bg-zinc-950 border border-zinc-800 text-[11px] rounded px-1.5 py-0.5 text-zinc-300 focus:outline-none cursor-pointer"
+                  title="Switch Compiler Language (Host)"
+                >
+                  <option value="python">Python 3</option>
+                  <option value="java">Java</option>
+                  <option value="cpp">C++</option>
+                  <option value="c">C</option>
+                </select>
+              ) : (
+                <select
+                  value={roomMetadata?.webTemplate || 'vanilla'}
+                  onChange={(e) => {
+                    const tmpl = e.target.value;
+                    switchMode('webdev', currentLanguage, tmpl);
+                    switchActiveFile(tmpl === 'react-tailwind' ? 'appJsx' : 'html');
+                  }}
+                  className="bg-zinc-950 border border-zinc-800 text-[11px] rounded px-1.5 py-0.5 text-zinc-300 focus:outline-none cursor-pointer"
+                  title="Switch Web Template (Host)"
+                >
+                  <option value="vanilla">Vanilla (HTML/CSS/JS)</option>
+                  <option value="react-tailwind">React + Tailwind</option>
+                </select>
+              )}
+            </div>
+          ) : (
+            <div className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-md border border-zinc-800 bg-zinc-900/60 text-xs font-mono">
+              {currentMode === 'compiler' ? (
+                <>
+                  <Terminal className="w-3 h-3 text-emerald-400" />
+                  <span className="text-zinc-300 uppercase">{currentLanguage}</span>
+                  <span className="text-zinc-600">|</span>
+                  <span className="text-zinc-500 text-[11px]">Local Runner</span>
+                </>
+              ) : (
+                <>
+                  <Globe className="w-3 h-3 text-cyan-400" />
+                  <span className="text-zinc-300 uppercase">{roomMetadata?.webTemplate || 'VANILLA'}</span>
+                  <span className="text-zinc-600">|</span>
+                  <span className="text-zinc-500 text-[11px]">Playground</span>
+                </>
+              )}
+            </div>
+          )}
 
           {/* Connection pulse badge */}
           <span
@@ -236,61 +310,57 @@ export default function WorkspacePage() {
         </div>
       </header>
 
-      {/* Main Workspace Body: Editor Canvas + Collapsible Right Drawer */}
+      {/* Main Workspace Body: Editor Canvas + Live Preview (if webdev) + Collapsible Right Drawer */}
       <div className="flex-1 flex overflow-hidden">
-        {/* Monaco Collaborative Editor Viewport */}
+        {/* Main Editor Viewport */}
         <main className="flex-1 h-full flex flex-col overflow-hidden relative">
-          {/* Sub-toolbar */}
-          <div className="h-9 border-b border-zinc-800/80 bg-zinc-950/90 px-4 flex items-center justify-between text-xs font-mono">
-            <div className="flex items-center gap-3">
-              <span className="text-zinc-400 font-medium flex items-center gap-1.5">
-                <span className="w-2 h-2 rounded-full bg-blue-500"></span>
-                {currentMode === 'compiler' ? (
-                  isHost ? (
-                    <select
-                      value={currentLanguage}
-                      onChange={(e) => switchMode('compiler', e.target.value)}
-                      className="bg-zinc-900 border border-zinc-800 rounded px-1.5 py-0.5 text-xs text-zinc-200 focus:outline-none cursor-pointer"
-                      title="Switch language (Host)"
-                    >
-                      <option value="python">main.py (Python 3)</option>
-                      <option value="java">Main.java (Java)</option>
-                      <option value="cpp">main.cpp (C++)</option>
-                      <option value="c">main.c (C)</option>
-                    </select>
-                  ) : (
-                    <span>
-                      main.{currentLanguage === 'python' ? 'py' : currentLanguage === 'cpp' ? 'cpp' : currentLanguage === 'java' ? 'java' : 'c'}
-                    </span>
-                  )
-                ) : (
-                  <span>index.html</span>
-                )}
-              </span>
-              <span className="text-zinc-600">|</span>
-              <span className="text-zinc-500 text-[11px]">
-                Yjs CRDT Active ({participants.length} peer{participants.length === 1 ? '' : 's'})
-              </span>
+          {/* File Tab Bar with multi-file switcher & role indicator */}
+          <FileTabBar
+            mode={currentMode}
+            language={currentLanguage}
+            webTemplate={roomMetadata?.webTemplate || 'vanilla'}
+            activeFile={activeFile}
+            onSelectFile={switchActiveFile}
+            myRole={myRole}
+            isHost={isHost}
+          />
+
+          {/* Split Container: Editor on Left, Live Preview on Right if webdev */}
+          <div className="flex-1 flex overflow-hidden">
+            {/* Monaco Editor Canvas */}
+            <div
+              className={`h-full relative overflow-hidden transition-all duration-150 ${
+                currentMode === 'webdev' ? 'w-1/2' : 'w-full'
+              }`}
+            >
+              <CollaborativeEditor
+                language={
+                  currentMode === 'compiler'
+                    ? currentLanguage
+                    : activeFile === 'html'
+                    ? 'html'
+                    : activeFile === 'css' || activeFile === 'indexCss'
+                    ? 'css'
+                    : 'javascript'
+                }
+                isViewer={isViewer}
+                onMount={handleEditorMount}
+                socket={socket}
+              />
             </div>
 
-            <div className="flex items-center gap-2">
-              <Badge variant={myRole === 'host' ? 'accent' : myRole === 'viewer' ? 'warning' : 'default'} className="text-[10px] py-0 px-1.5">
-                {myRole.toUpperCase()}
-              </Badge>
-            </div>
+            {/* Live Web Playground Preview Pane (Mode B: Web Dev) */}
+            {currentMode === 'webdev' && (
+              <div className="w-1/2 h-full overflow-hidden">
+                <WebPlayground
+                  template={roomMetadata?.webTemplate || 'vanilla'}
+                  files={webFilesContent}
+                />
+              </div>
+            )}
           </div>
 
-          {/* Editor Container */}
-          <div className="flex-1 w-full h-full relative overflow-hidden">
-            <CollaborativeEditor
-              language={currentLanguage}
-              isViewer={isViewer}
-              onMount={handleEditorMount}
-              socket={socket}
-            />
-          </div>
-
-          {/* Shared Room Terminal (Compiler Mode) */}
+          {/* Shared Room Terminal (Mode A: Compiler Mode) */}
           {currentMode === 'compiler' && (
             <SharedTerminal
               language={currentLanguage}
