@@ -7,6 +7,7 @@ const {
   DEFAULT_WEB_FILES
 } = require('../models/Room');
 const { generateUniqueRoomCode } = require('../utils/roomCode');
+const { executeCode } = require('../utils/codeExecutor');
 
 /**
  * Get starter template code for compiler mode based on chosen language
@@ -245,10 +246,44 @@ const saveRoomSnapshot = async (req, res) => {
   }
 };
 
+// @desc    Execute code locally on server
+// @route   POST /api/rooms/:roomId/execute
+// @access  Public
+const executeRoomCode = async (req, res) => {
+  try {
+    const { code, language, stdin = '' } = req.body;
+
+    if (!code) {
+      return res.status(400).json({
+        success: false,
+        message: 'No code provided for execution'
+      });
+    }
+
+    const result = await executeCode({
+      language: language || 'python',
+      code,
+      stdin
+    });
+
+    return res.status(200).json({
+      success: true,
+      result
+    });
+  } catch (error) {
+    console.error('[Execute Room Code Error]:', error);
+    return res.status(500).json({
+      success: false,
+      message: error.message || 'Execution failed'
+    });
+  }
+};
+
 module.exports = {
   createRoom,
   getRoomByCode,
   getUserRooms,
   deleteRoom,
-  saveRoomSnapshot
+  saveRoomSnapshot,
+  executeRoomCode
 };

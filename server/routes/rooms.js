@@ -5,7 +5,8 @@ const {
   getRoomByCode,
   getUserRooms,
   deleteRoom,
-  saveRoomSnapshot
+  saveRoomSnapshot,
+  executeRoomCode
 } = require('../controllers/roomController');
 const { optionalAuth } = require('../middleware/auth');
 
@@ -15,5 +16,6 @@ router.get('/', optionalAuth, getUserRooms);
 router.get('/:roomId', optionalAuth, getRoomByCode);
 router.delete('/:roomId', optionalAuth, deleteRoom);
 router.put('/:roomId/snapshot', optionalAuth, saveRoomSnapshot);
+router.post('/:roomId/execute', optionalAuth, executeRoomCode);
 
 module.exports = router;

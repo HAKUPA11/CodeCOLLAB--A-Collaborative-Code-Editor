@@ -4,6 +4,7 @@ import { useAuth } from '../context/AuthContext';
 import { useCollaborativeEditor } from '../hooks/useCollaborativeEditor';
 import CollaborativeEditor from '../components/workspace/CollaborativeEditor';
 import RightDrawer from '../components/workspace/RightDrawer';
+import SharedTerminal from '../components/workspace/SharedTerminal';
 import { Button } from '../components/ui/Button';
 import { Badge } from '../components/ui/Badge';
 import {
@@ -98,11 +99,16 @@ export default function WorkspacePage() {
     roomMetadata,
     isSaving,
     lastSaved,
+    isExecuting,
+    executingRunner,
+    terminalOutput,
     handleEditorMount,
     sendMessage,
     changeRole,
     saveSnapshot,
-    switchMode
+    switchMode,
+    runCode,
+    clearTerminal
   } = useCollaborativeEditor({ roomId, user });
 
   // Copy room code to clipboard
@@ -234,12 +240,32 @@ export default function WorkspacePage() {
       <div className="flex-1 flex overflow-hidden">
         {/* Monaco Collaborative Editor Viewport */}
         <main className="flex-1 h-full flex flex-col overflow-hidden relative">
-          {/* Sub-toolbar (Ready for Stage 4 execution buttons) */}
+          {/* Sub-toolbar */}
           <div className="h-9 border-b border-zinc-800/80 bg-zinc-950/90 px-4 flex items-center justify-between text-xs font-mono">
             <div className="flex items-center gap-3">
               <span className="text-zinc-400 font-medium flex items-center gap-1.5">
                 <span className="w-2 h-2 rounded-full bg-blue-500"></span>
-                {currentMode === 'compiler' ? `main.${currentLanguage === 'python' ? 'py' : currentLanguage}` : 'index.html'}
+                {currentMode === 'compiler' ? (
+                  isHost ? (
+                    <select
+                      value={currentLanguage}
+                      onChange={(e) => switchMode('compiler', e.target.value)}
+                      className="bg-zinc-900 border border-zinc-800 rounded px-1.5 py-0.5 text-xs text-zinc-200 focus:outline-none cursor-pointer"
+                      title="Switch language (Host)"
+                    >
+                      <option value="python">main.py (Python 3)</option>
+                      <option value="java">Main.java (Java)</option>
+                      <option value="cpp">main.cpp (C++)</option>
+                      <option value="c">main.c (C)</option>
+                    </select>
+                  ) : (
+                    <span>
+                      main.{currentLanguage === 'python' ? 'py' : currentLanguage === 'cpp' ? 'cpp' : currentLanguage === 'java' ? 'java' : 'c'}
+                    </span>
+                  )
+                ) : (
+                  <span>index.html</span>
+                )}
               </span>
               <span className="text-zinc-600">|</span>
               <span className="text-zinc-500 text-[11px]">
@@ -255,7 +281,7 @@ export default function WorkspacePage() {
           </div>
 
           {/* Editor Container */}
-          <div className="flex-1 w-full h-full relative">
+          <div className="flex-1 w-full h-full relative overflow-hidden">
             <CollaborativeEditor
               language={currentLanguage}
               isViewer={isViewer}
@@ -263,6 +289,19 @@ export default function WorkspacePage() {
               socket={socket}
             />
           </div>
+
+          {/* Shared Room Terminal (Compiler Mode) */}
+          {currentMode === 'compiler' && (
+            <SharedTerminal
+              language={currentLanguage}
+              isExecuting={isExecuting}
+              executingRunner={executingRunner}
+              terminalOutput={terminalOutput}
+              onRunCode={runCode}
+              onClearTerminal={clearTerminal}
+              isViewer={isViewer}
+            />
+          )}
         </main>
 
         {/* Collapsible Right Drawer: Peers & Chat */}

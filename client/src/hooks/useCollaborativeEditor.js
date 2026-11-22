@@ -14,6 +14,11 @@ export function useCollaborativeEditor({ roomId, user }) {
   const [lastSaved, setLastSaved] = useState(null);
   const [isConnected, setIsConnected] = useState(false);
 
+  // Real-time shared execution states
+  const [isExecuting, setIsExecuting] = useState(false);
+  const [executingRunner, setExecutingRunner] = useState(null);
+  const [terminalOutput, setTerminalOutput] = useState(null);
+
   // Yjs doc reference (persists across renders)
   const yDocRef = useRef(new Y.Doc());
   const bindingRef = useRef(null);
@@ -105,6 +110,23 @@ export function useCollaborativeEditor({ roomId, user }) {
     // Incoming chat message
     newSocket.on('receive-chat', (chatItem) => {
       setChatMessages((prev) => [...prev, chatItem]);
+    });
+
+    // Real-time code execution events
+    newSocket.on('execution-started', (data) => {
+      setIsExecuting(true);
+      setExecutingRunner(data.runnerName);
+    });
+
+    newSocket.on('execution-completed', (data) => {
+      setIsExecuting(false);
+      setExecutingRunner(null);
+      setTerminalOutput({
+        ...data.result,
+        runnerName: data.runnerName,
+        language: data.language,
+        timestamp: data.timestamp
+      });
     });
 
     // Mode switched event
@@ -234,6 +256,23 @@ export function useCollaborativeEditor({ roomId, user }) {
     });
   }, [roomId, isHost]);
 
+  // Trigger code execution across the room
+  const runCode = useCallback((stdin = '') => {
+    if (!socketRef.current || myRole === 'viewer') return;
+    const currentCode = yDocRef.current.getText('monaco').toString();
+    socketRef.current.emit('execute-code', {
+      roomId: roomId.trim().toUpperCase(),
+      code: currentCode,
+      language: roomMetadata?.language || 'python',
+      stdin
+    });
+  }, [roomId, myRole, roomMetadata?.language]);
+
+  // Clear shared terminal view locally
+  const clearTerminal = useCallback(() => {
+    setTerminalOutput(null);
+  }, []);
+
   return {
     socket,
     isConnected,
@@ -245,11 +284,16 @@ export function useCollaborativeEditor({ roomId, user }) {
     roomMetadata,
     isSaving,
     lastSaved,
+    isExecuting,
+    executingRunner,
+    terminalOutput,
     yDoc: yDocRef.current,
     handleEditorMount,
     sendMessage,
     changeRole,
     saveSnapshot,
-    switchMode
+    switchMode,
+    runCode,
+    clearTerminal
   };
 }

@@ -1,5 +1,6 @@
 const Y = require('yjs');
 const { Room } = require('../models/Room');
+const { executeCode } = require('../utils/codeExecutor');
 
 // Active rooms cache: roomId -> { doc, saveTimeout, participants: Map<socketId, participantData>, hostSocketId }
 const activeRooms = new Map();
@@ -229,6 +230,44 @@ function initializeRoomSocket(io) {
       } catch (err) {
         console.error('[Chat Persist Error]:', err);
       }
+    });
+
+    // Code execution event (Broadcasts real-time execution start and completion to room)
+    socket.on('execute-code', async ({ roomId, code, language, stdin }) => {
+      const targetRoomId = (roomId || currentRoomId)?.trim().toUpperCase();
+      if (!targetRoomId) return;
+
+      const roomData = activeRooms.get(targetRoomId);
+      const participant = roomData?.participants.get(socket.id);
+      const runnerName = participant?.name || 'Collaborator';
+
+      if (participant && participant.role === 'viewer') {
+        return socket.emit('room-error', { message: 'Viewers cannot trigger code execution.' });
+      }
+
+      // Notify entire room that execution started
+      io.to(targetRoomId).emit('execution-started', {
+        runnerName,
+        language: language || 'python',
+        timestamp: new Date()
+      });
+
+      // Extract code from parameter or live Y.Doc
+      const sourceCode = code !== undefined ? code : (roomData ? roomData.doc.getText('monaco').toString() : '');
+
+      const result = await executeCode({
+        language: language || 'python',
+        code: sourceCode,
+        stdin: stdin || ''
+      });
+
+      // Broadcast execution output to all peers in room
+      io.to(targetRoomId).emit('execution-completed', {
+        runnerName,
+        language: language || 'python',
+        result,
+        timestamp: new Date()
+      });
     });
 
     // Manual Save Snapshot event
