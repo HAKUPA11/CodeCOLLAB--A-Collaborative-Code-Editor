@@ -9,8 +9,10 @@ const {
   executeRoomCode
 } = require('../controllers/roomController');
 const { optionalAuth } = require('../middleware/auth');
+const { requireDB } = require('../config/db');
 
 // Room endpoints (all use optionalAuth to support both registered JWT users and guests)
+router.use(requireDB);
 router.post('/', optionalAuth, createRoom);
 router.get('/', optionalAuth, getUserRooms);
 router.get('/:roomId', optionalAuth, getRoomByCode);

@@ -4,6 +4,7 @@ const { Server } = require('socket.io');
 const cors = require('cors');
 const dotenv = require('dotenv');
 const connectDB = require('./config/db');
+const { getDbStatus } = connectDB;
 
 // Load environment variables
 dotenv.config();
@@ -49,6 +50,7 @@ if (process.env.NODE_ENV !== 'production') {
 app.get('/api/health', (req, res) => {
   res.status(200).json({
     status: 'ok',
+    database: getDbStatus(),
     uptime: process.uptime(),
     timestamp: new Date().toISOString()
   });
