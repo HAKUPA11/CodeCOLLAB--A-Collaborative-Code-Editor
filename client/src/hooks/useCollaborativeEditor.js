@@ -3,6 +3,31 @@ import { io } from 'socket.io-client';
 import * as Y from 'yjs';
 import { MonacoBinding } from 'y-monaco';
 
+function toUint8Array(data) {
+  if (!data) return null;
+  if (data instanceof Uint8Array) return data;
+  if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  if (Array.isArray(data)) return new Uint8Array(data);
+  if (typeof data === 'object' && data.type === 'Buffer' && Array.isArray(data.data)) {
+    return new Uint8Array(data.data);
+  }
+  return new Uint8Array(Object.values(data));
+}
+
+function getWebFilesSnapshot(doc) {
+  if (!doc) {
+    return { html: '', css: '', js: '', appJsx: '', indexCss: '' };
+  }
+  return {
+    html: doc.getText('html').toString(),
+    css: doc.getText('css').toString(),
+    js: doc.getText('js').toString(),
+    appJsx: doc.getText('appJsx').toString(),
+    indexCss: doc.getText('indexCss').toString()
+  };
+}
+
 export function useCollaborativeEditor({ roomId, user }) {
   const [socket, setSocket] = useState(null);
   const [participants, setParticipants] = useState([]);
@@ -29,16 +54,32 @@ export function useCollaborativeEditor({ roomId, user }) {
     indexCss: ''
   });
 
-  // Yjs doc reference (persists across renders)
-  const yDocRef = useRef(new Y.Doc());
+  // Lifecycle coordination states for StrictMode-safe MonacoBinding
+  const [editorReady, setEditorReady] = useState(false);
+  const [docVersion, setDocVersion] = useState(0);
+
+  const yDocRef = useRef(null);
   const bindingRef = useRef(null);
   const monacoEditorRef = useRef(null);
   const monacoInstanceRef = useRef(null);
   const socketRef = useRef(null);
+  const roomModeRef = useRef('compiler');
+  const roomLanguageRef = useRef('python');
+  const myRoleRef = useRef('editor');
 
-  // Initialize Socket.io connection & Yjs synchronization
+  const userId = user?._id;
+  const userName = user?.name;
+  const userAvatarColor = user?.avatarColor;
+  const userIsGuest = !!user?.isGuest;
+  const normalizedRoomId = roomId ? roomId.trim().toUpperCase() : '';
+
+  // 1. Initialize Socket.io connection & Yjs Document per room session
   useEffect(() => {
-    if (!roomId || !user) return;
+    if (!normalizedRoomId || !userId) return;
+
+    const doc = new Y.Doc();
+    yDocRef.current = doc;
+    setDocVersion((v) => v + 1);
 
     const socketUrl = import.meta.env.VITE_SOCKET_URL || 'http://localhost:5000';
     const newSocket = io(socketUrl, {
@@ -49,19 +90,37 @@ export function useCollaborativeEditor({ roomId, user }) {
     socketRef.current = newSocket;
     setSocket(newSocket);
 
+    let hasJoinedOnce = false;
+
     newSocket.on('connect', () => {
       setIsConnected(true);
       console.log(`[Socket.io] Connected to server with ID: ${newSocket.id}`);
 
-      // Emit join room
       newSocket.emit('join-room', {
-        roomId: roomId.trim().toUpperCase(),
-        user
+        roomId: normalizedRoomId,
+        user: {
+          _id: userId,
+          name: userName,
+          avatarColor: userAvatarColor,
+          isGuest: userIsGuest
+        }
       });
+
+      if (hasJoinedOnce) {
+        newSocket.emit('yjs-sync-request', {
+          roomId: normalizedRoomId,
+          stateVector: Y.encodeStateVector(doc)
+        });
+      }
+      hasJoinedOnce = true;
     });
 
     // Room initialization payload from server
     newSocket.on('room-init', (data) => {
+      myRoleRef.current = data.myRole;
+      roomModeRef.current = data.mode || 'compiler';
+      roomLanguageRef.current = data.language || 'python';
+
       setMyRole(data.myRole);
       setIsHost(data.isHost);
       setParticipants(data.participants || []);
@@ -72,13 +131,47 @@ export function useCollaborativeEditor({ roomId, user }) {
         language: data.language,
         webTemplate: data.webTemplate
       });
+
+      if (data.mode === 'webdev') {
+        setActiveFile(data.webTemplate === 'react-tailwind' ? 'appJsx' : 'html');
+      } else {
+        setActiveFile('monaco');
+      }
+
+      if (monacoEditorRef.current) {
+        monacoEditorRef.current.updateOptions({
+          readOnly: data.myRole === 'viewer'
+        });
+
+        // Broadcast initial cursor position so remote peers see accurate placement
+        const pos = monacoEditorRef.current.getPosition();
+        const sel = monacoEditorRef.current.getSelection();
+        if (pos && sel) {
+          newSocket.emit('awareness-update', {
+            roomId: normalizedRoomId,
+            cursor: { lineNumber: pos.lineNumber, column: pos.column },
+            selection: {
+              startLineNumber: sel.startLineNumber,
+              startColumn: sel.startColumn,
+              endLineNumber: sel.endLineNumber,
+              endColumn: sel.endColumn
+            },
+            user: {
+              name: userName,
+              avatarColor: userAvatarColor
+            }
+          });
+        }
+      }
     });
 
     // Initial Yjs document sync step 1
     newSocket.on('yjs-sync-step-1', (docUpdate) => {
       try {
-        const updateUint8 = docUpdate instanceof Uint8Array ? docUpdate : new Uint8Array(docUpdate);
-        Y.applyUpdate(yDocRef.current, updateUint8, 'server-init');
+        const updateUint8 = toUint8Array(docUpdate);
+        if (!updateUint8 || updateUint8.byteLength === 0) return;
+        Y.applyUpdate(doc, updateUint8, 'server-init');
+        setWebFilesContent(getWebFilesSnapshot(doc));
         console.log('[Yjs] Initial document state synced successfully');
       } catch (err) {
         console.error('[Yjs] Error applying initial document state:', err);
@@ -88,8 +181,9 @@ export function useCollaborativeEditor({ roomId, user }) {
     // Incremental Yjs binary update from remote peers
     newSocket.on('yjs-update', (update) => {
       try {
-        const updateUint8 = update instanceof Uint8Array ? update : new Uint8Array(update);
-        Y.applyUpdate(yDocRef.current, updateUint8, 'remote-peer');
+        const updateUint8 = toUint8Array(update);
+        if (!updateUint8 || updateUint8.byteLength === 0) return;
+        Y.applyUpdate(doc, updateUint8, 'remote-peer');
       } catch (err) {
         console.error('[Yjs] Error applying remote update:', err);
       }
@@ -100,17 +194,23 @@ export function useCollaborativeEditor({ roomId, user }) {
       setParticipants(updatedParticipants);
       const me = updatedParticipants.find((p) => p.socketId === newSocket.id);
       if (me) {
+        myRoleRef.current = me.role;
         setMyRole(me.role);
         setIsHost(me.role === 'host');
+        if (monacoEditorRef.current) {
+          monacoEditorRef.current.updateOptions({
+            readOnly: me.role === 'viewer'
+          });
+        }
       }
     });
 
     // Role changed event for current client
     newSocket.on('role-changed', ({ newRole }) => {
+      myRoleRef.current = newRole;
       setMyRole(newRole);
       setIsHost(newRole === 'host');
 
-      // Update Monaco read-only property if editor mounted
       if (monacoEditorRef.current) {
         monacoEditorRef.current.updateOptions({
           readOnly: newRole === 'viewer'
@@ -140,14 +240,26 @@ export function useCollaborativeEditor({ roomId, user }) {
       });
     });
 
-    // Mode switched event
+    // Mode switched event (sync activeFile across all peers, not just host)
     newSocket.on('mode-switched', ({ mode, language, webTemplate }) => {
+      roomModeRef.current = mode;
+      if (language) {
+        roomLanguageRef.current = language;
+      }
+
       setRoomMetadata((prev) => ({
         ...prev,
         mode,
         ...(language && { language }),
         ...(webTemplate && { webTemplate })
       }));
+
+      if (mode === 'webdev') {
+        const tmpl = webTemplate || 'vanilla';
+        setActiveFile(tmpl === 'react-tailwind' ? 'appJsx' : 'html');
+      } else {
+        setActiveFile('monaco');
+      }
     });
 
     newSocket.on('disconnect', () => {
@@ -157,187 +269,195 @@ export function useCollaborativeEditor({ roomId, user }) {
 
     // Yjs local update listener -> emit binary updates over Socket.io
     const handleYDocUpdate = (update, origin) => {
-      // Refresh web files string state for live preview
-      setWebFilesContent({
-        html: yDocRef.current.getText('html').toString(),
-        css: yDocRef.current.getText('css').toString(),
-        js: yDocRef.current.getText('js').toString(),
-        appJsx: yDocRef.current.getText('appJsx').toString(),
-        indexCss: yDocRef.current.getText('indexCss').toString()
-      });
-
-      // Only broadcast updates originated from local Monaco edits
       if (origin !== 'server-init' && origin !== 'remote-peer') {
         newSocket.emit('yjs-update', {
-          roomId: roomId.trim().toUpperCase(),
+          roomId: normalizedRoomId,
           update
         });
       }
+
+      // Only refresh React webFiles state when in webdev mode or on server-init
+      // so compiler keystrokes never trigger unnecessary WorkspacePage re-renders.
+      if (roomModeRef.current === 'webdev' || origin === 'server-init') {
+        setWebFilesContent(getWebFilesSnapshot(doc));
+      }
     };
 
-    yDocRef.current.on('update', handleYDocUpdate);
+    doc.on('update', handleYDocUpdate);
 
     return () => {
-      yDocRef.current.off('update', handleYDocUpdate);
-      if (bindingRef.current) {
-        bindingRef.current.destroy();
-        bindingRef.current = null;
+      doc.off('update', handleYDocUpdate);
+      doc.destroy();
+      if (yDocRef.current === doc) {
+        yDocRef.current = null;
+      }
+      if (socketRef.current === newSocket) {
+        socketRef.current = null;
       }
       newSocket.disconnect();
     };
-  }, [roomId, user]);
+  }, [normalizedRoomId, userId, userName, userAvatarColor, userIsGuest]);
 
-  // Bind Monaco Editor to Yjs once Monaco mounts
+  // 2. Capture Monaco editor & instance when mounted
   const handleEditorMount = useCallback((editor, monaco) => {
     monacoEditorRef.current = editor;
     monacoInstanceRef.current = monaco;
 
-    // Apply read-only option if current user is viewer
-    if (myRole === 'viewer') {
-      editor.updateOptions({ readOnly: true });
+    editor.updateOptions({ readOnly: myRoleRef.current === 'viewer' });
+    setEditorReady(true);
+  }, []);
+
+  // 3. Dedicated StrictMode-safe MonacoBinding lifecycle (re-binds cleanly whenever doc/editor/activeFile updates)
+  useEffect(() => {
+    if (!editorReady || !monacoEditorRef.current || !monacoInstanceRef.current || !yDocRef.current) {
+      return;
     }
-
-    const currentFileKey = activeFile || 'monaco';
-    const yText = yDocRef.current.getText(currentFileKey);
-
-    // Initial binding
-    try {
-      bindingRef.current = new MonacoBinding(
-        yText,
-        editor.getModel(),
-        new Set([editor]),
-        null
-      );
-      console.log(`[Monaco] Successfully bound Y.Text('${currentFileKey}') to editor model.`);
-    } catch (err) {
-      console.error('[Monaco] Binding error:', err);
-    }
-
-    // Populate initial web files string state
-    setWebFilesContent({
-      html: yDocRef.current.getText('html').toString(),
-      css: yDocRef.current.getText('css').toString(),
-      js: yDocRef.current.getText('js').toString(),
-      appJsx: yDocRef.current.getText('appJsx').toString(),
-      indexCss: yDocRef.current.getText('indexCss').toString()
-    });
-
-    // Cursor Awareness: track local cursor movements and emit to peers
-    editor.onDidChangeCursorPosition((e) => {
-      if (socketRef.current) {
-        const position = e.position;
-        const selection = editor.getSelection();
-
-        socketRef.current.emit('awareness-update', {
-          roomId: roomId.trim().toUpperCase(),
-          cursor: { lineNumber: position.lineNumber, column: position.column },
-          selection: {
-            startLineNumber: selection.startLineNumber,
-            startColumn: selection.startColumn,
-            endLineNumber: selection.endLineNumber,
-            endColumn: selection.endColumn
-          },
-          user: {
-            name: user.name,
-            avatarColor: user.avatarColor
-          }
-        });
-      }
-    });
-  }, [myRole, roomId, user, activeFile]);
-
-  // Switch actively edited file (e.g. from index.html to style.css)
-  const switchActiveFile = useCallback((fileId) => {
-    setActiveFile(fileId);
-    if (!monacoEditorRef.current || !monacoInstanceRef.current) return;
 
     const editor = monacoEditorRef.current;
     const monaco = monacoInstanceRef.current;
+    const doc = yDocRef.current;
+    const model = editor.getModel();
 
+    if (!model) return;
+
+    // Destroy previous binding cleanly before creating a new one
     if (bindingRef.current) {
       bindingRef.current.destroy();
       bindingRef.current = null;
     }
+
+    const fileId = activeFile || 'monaco';
 
     let lang = 'python';
     if (fileId === 'html') lang = 'html';
     else if (fileId === 'css' || fileId === 'indexCss') lang = 'css';
     else if (fileId === 'js' || fileId === 'appJsx') lang = 'javascript';
     else if (fileId === 'monaco') {
-      const modeLang = roomMetadata?.language || 'python';
+      const modeLang = roomLanguageRef.current || 'python';
       lang = modeLang === 'c' || modeLang === 'cpp' ? 'cpp' : modeLang;
     }
 
-    const currentModel = editor.getModel();
-    if (currentModel) {
-      monaco.editor.setModelLanguage(currentModel, lang);
-    }
+    monaco.editor.setModelLanguage(model, lang);
+    // Strict LF line endings so character offsets never drift between Monaco & Y.Text
+    model.setEOL(monaco.editor.EndOfLineSequence.LF);
+
+    const yText = doc.getText(fileId);
 
     try {
-      const yText = yDocRef.current.getText(fileId);
       bindingRef.current = new MonacoBinding(
         yText,
-        currentModel,
+        model,
         new Set([editor]),
         null
       );
-      console.log(`[Monaco] Switched active binding to: ${fileId} (${lang})`);
+      console.log(`[Monaco] Successfully bound Y.Text('${fileId}') to editor model (${lang}).`);
     } catch (err) {
-      console.error('[Monaco] Rebinding error:', err);
+      console.error('[Monaco] Binding error:', err);
     }
-  }, [roomMetadata?.language]);
+
+    setWebFilesContent(getWebFilesSnapshot(doc));
+
+    return () => {
+      if (bindingRef.current) {
+        bindingRef.current.destroy();
+        bindingRef.current = null;
+      }
+    };
+  }, [editorReady, docVersion, activeFile, roomMetadata?.language]);
+
+  // 4. Cursor awareness emitter bound to active socket & editor
+  useEffect(() => {
+    if (!editorReady || !monacoEditorRef.current || !socket || !normalizedRoomId) return;
+
+    const editor = monacoEditorRef.current;
+    const disposable = editor.onDidChangeCursorPosition((e) => {
+      const position = e.position;
+      const selection = editor.getSelection();
+      if (!position || !selection) return;
+
+      socket.emit('awareness-update', {
+        roomId: normalizedRoomId,
+        cursor: { lineNumber: position.lineNumber, column: position.column },
+        selection: {
+          startLineNumber: selection.startLineNumber,
+          startColumn: selection.startColumn,
+          endLineNumber: selection.endLineNumber,
+          endColumn: selection.endColumn
+        },
+        user: {
+          name: userName,
+          avatarColor: userAvatarColor
+        }
+      });
+    });
+
+    return () => {
+      disposable.dispose();
+    };
+  }, [editorReady, socket, normalizedRoomId, userName, userAvatarColor]);
+
+  // Switch actively edited file (e.g. from index.html to style.css)
+  const switchActiveFile = useCallback((fileId) => {
+    setActiveFile(fileId);
+  }, []);
 
   // Send chat message
   const sendMessage = useCallback((message) => {
     if (!socketRef.current || !message.trim()) return;
     socketRef.current.emit('send-chat', {
-      roomId: roomId.trim().toUpperCase(),
+      roomId: normalizedRoomId,
       message: message.trim()
     });
-  }, [roomId]);
+  }, [normalizedRoomId]);
 
   // Change user role (Host only)
   const changeRole = useCallback((targetSocketId, newRole) => {
     if (!socketRef.current || !isHost) return;
     socketRef.current.emit('change-role', {
-      roomId: roomId.trim().toUpperCase(),
+      roomId: normalizedRoomId,
       targetSocketId,
       newRole
     });
-  }, [roomId, isHost]);
+  }, [normalizedRoomId, isHost]);
 
   // Save snapshot manually
   const saveSnapshot = useCallback(async () => {
     if (!socketRef.current) return;
     setIsSaving(true);
-    socketRef.current.emit('save-snapshot', { roomId: roomId.trim().toUpperCase() }, (res) => {
+    socketRef.current.emit('save-snapshot', { roomId: normalizedRoomId }, () => {
       setIsSaving(false);
       setLastSaved(new Date());
     });
-  }, [roomId]);
+  }, [normalizedRoomId]);
 
   // Switch workspace mode (Host only)
   const switchMode = useCallback((mode, language, webTemplate) => {
     if (!socketRef.current || !isHost) return;
     socketRef.current.emit('switch-mode', {
-      roomId: roomId.trim().toUpperCase(),
+      roomId: normalizedRoomId,
       mode,
       language,
       webTemplate
     });
-  }, [roomId, isHost]);
+  }, [normalizedRoomId, isHost]);
 
   // Trigger code execution across the room
   const runCode = useCallback((stdin = '') => {
     if (!socketRef.current || myRole === 'viewer') return;
-    const currentCode = yDocRef.current.getText('monaco').toString();
+
+    const model = monacoEditorRef.current?.getModel();
+    const currentCode =
+      activeFile === 'monaco' && model
+        ? model.getValue(1) // 1 = EndOfLinePreference.LF
+        : (yDocRef.current?.getText('monaco').toString() || '');
+
     socketRef.current.emit('execute-code', {
-      roomId: roomId.trim().toUpperCase(),
+      roomId: normalizedRoomId,
       code: currentCode,
       language: roomMetadata?.language || 'python',
       stdin
     });
-  }, [roomId, myRole, roomMetadata?.language]);
+  }, [normalizedRoomId, myRole, activeFile, roomMetadata?.language]);
 
   // Clear shared terminal view locally
   const clearTerminal = useCallback(() => {

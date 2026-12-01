@@ -4,6 +4,24 @@ const { executeCode } = require('../utils/codeExecutor');
 
 // Active rooms cache: roomId -> { doc, saveTimeout, participants: Map<socketId, participantData>, hostSocketId }
 const activeRooms = new Map();
+// In-flight room load promises to prevent duplicate Y.Doc creation on concurrent joins
+const pendingRoomLoads = new Map();
+
+function normalizeLF(text) {
+  return typeof text === 'string' ? text.replace(/\r\n/g, '\n') : '';
+}
+
+function toUint8Array(data) {
+  if (!data) return null;
+  if (data instanceof Uint8Array) return data;
+  if (ArrayBuffer.isView(data)) return new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+  if (data instanceof ArrayBuffer) return new Uint8Array(data);
+  if (Array.isArray(data)) return new Uint8Array(data);
+  if (typeof data === 'object' && data.type === 'Buffer' && Array.isArray(data.data)) {
+    return new Uint8Array(data.data);
+  }
+  return new Uint8Array(Object.values(data));
+}
 
 /**
  * Get or initialize in-memory Yjs Document for a room
@@ -13,63 +31,76 @@ async function getOrCreateRoomData(roomId) {
     return activeRooms.get(roomId);
   }
 
-  // Load from MongoDB
-  const dbRoom = await Room.findOne({ roomId });
-  const yDoc = new Y.Doc();
+  if (pendingRoomLoads.has(roomId)) {
+    return pendingRoomLoads.get(roomId);
+  }
 
-  // Initialize compiler code
-  const initialCode = dbRoom?.compilerCode || '';
-  yDoc.getText('monaco').insert(0, initialCode);
+  const loadPromise = (async () => {
+    // Load from MongoDB
+    const dbRoom = await Room.findOne({ roomId });
+    const yDoc = new Y.Doc();
 
-  // Initialize Web Dev Playground multi-file texts
-  const webFiles = dbRoom?.webFiles || DEFAULT_WEB_FILES;
-  yDoc.getText('html').insert(0, webFiles.html || DEFAULT_WEB_FILES.html);
-  yDoc.getText('css').insert(0, webFiles.css || DEFAULT_WEB_FILES.css);
-  yDoc.getText('js').insert(0, webFiles.js || DEFAULT_WEB_FILES.js);
-  yDoc.getText('appJsx').insert(0, webFiles.appJsx || DEFAULT_WEB_FILES.appJsx);
-  yDoc.getText('indexCss').insert(0, webFiles.indexCss || DEFAULT_WEB_FILES.indexCss);
+    // Initialize compiler code (strict LF line endings to match Yjs & Monaco)
+    const initialCode = normalizeLF(dbRoom?.compilerCode || '');
+    yDoc.getText('monaco').insert(0, initialCode);
 
-  const roomData = {
-    doc: yDoc,
-    saveTimeout: null,
-    participants: new Map(),
-    voiceMembers: new Set(), // socketId set for active WebRTC voice peers
-    hostSocketId: null,
-    dbRoom: dbRoom || null
-  };
+    // Initialize Web Dev Playground multi-file texts
+    const webFiles = dbRoom?.webFiles || DEFAULT_WEB_FILES;
+    yDoc.getText('html').insert(0, normalizeLF(webFiles.html || DEFAULT_WEB_FILES.html));
+    yDoc.getText('css').insert(0, normalizeLF(webFiles.css || DEFAULT_WEB_FILES.css));
+    yDoc.getText('js').insert(0, normalizeLF(webFiles.js || DEFAULT_WEB_FILES.js));
+    yDoc.getText('appJsx').insert(0, normalizeLF(webFiles.appJsx || DEFAULT_WEB_FILES.appJsx));
+    yDoc.getText('indexCss').insert(0, normalizeLF(webFiles.indexCss || DEFAULT_WEB_FILES.indexCss));
 
-  // Setup auto-save debounced listener (5000ms after edits cease)
-  yDoc.on('update', (update, origin) => {
-    if (roomData.saveTimeout) {
-      clearTimeout(roomData.saveTimeout);
-    }
-    roomData.saveTimeout = setTimeout(async () => {
-      try {
-        const currentCode = yDoc.getText('monaco').toString();
-        const currentWebFiles = {
-          html: yDoc.getText('html').toString(),
-          css: yDoc.getText('css').toString(),
-          js: yDoc.getText('js').toString(),
-          appJsx: yDoc.getText('appJsx').toString(),
-          indexCss: yDoc.getText('indexCss').toString()
-        };
+    const roomData = {
+      doc: yDoc,
+      saveTimeout: null,
+      participants: new Map(),
+      voiceMembers: new Set(), // socketId set for active WebRTC voice peers
+      hostSocketId: null,
+      dbRoom: dbRoom || null
+    };
 
-        await Room.updateOne(
-          { roomId },
-          {
-            compilerCode: currentCode,
-            webFiles: currentWebFiles
-          }
-        );
-        console.log(`[MongoDB Auto-Save] Room ${roomId} flushed successfully (compiler + web files)`);
-      } catch (err) {
-        console.error(`[MongoDB Auto-Save Error] Room ${roomId}:`, err);
+    // Setup auto-save debounced listener (5000ms after edits cease)
+    yDoc.on('update', (update, origin) => {
+      if (roomData.saveTimeout) {
+        clearTimeout(roomData.saveTimeout);
       }
-    }, 5000);
-  });
+      roomData.saveTimeout = setTimeout(async () => {
+        try {
+          const currentCode = yDoc.getText('monaco').toString();
+          const currentWebFiles = {
+            html: yDoc.getText('html').toString(),
+            css: yDoc.getText('css').toString(),
+            js: yDoc.getText('js').toString(),
+            appJsx: yDoc.getText('appJsx').toString(),
+            indexCss: yDoc.getText('indexCss').toString()
+          };
 
-  activeRooms.set(roomId, roomData);
-  return roomData;
+          await Room.updateOne(
+            { roomId },
+            {
+              compilerCode: currentCode,
+              webFiles: currentWebFiles
+            }
+          );
+          console.log(`[MongoDB Auto-Save] Room ${roomId} flushed successfully (compiler + web files)`);
+        } catch (err) {
+          console.error(`[MongoDB Auto-Save Error] Room ${roomId}:`, err);
+        }
+      }, 5000);
+    });
+
+    activeRooms.set(roomId, roomData);
+    return roomData;
+  })();
+
+  pendingRoomLoads.set(roomId, loadPromise);
+  try {
+    return await loadPromise;
+  } finally {
+    pendingRoomLoads.delete(roomId);
+  }
 }
 
 /**
@@ -162,7 +193,7 @@ function initializeRoomSocket(io) {
         });
 
         // Emit Yjs binary document state
-        socket.emit('yjs-sync-step-1', fullDocUpdate);
+        socket.emit('yjs-sync-step-1', Buffer.from(fullDocUpdate));
 
         // 2. Broadcast updated participant list to everyone in room
         io.to(currentRoomId).emit('participants-update', Array.from(roomData.participants.values()));
@@ -171,6 +202,21 @@ function initializeRoomSocket(io) {
       } catch (err) {
         console.error(`[Socket.io Join Error]:`, err);
         socket.emit('room-error', { message: 'Failed to initialize workspace' });
+      }
+    });
+
+    // Optional state-vector resync request (for reconnects / drift recovery)
+    socket.on('yjs-sync-request', ({ roomId, stateVector }) => {
+      const targetRoomId = (roomId || currentRoomId)?.trim().toUpperCase();
+      if (!targetRoomId || !activeRooms.has(targetRoomId)) return;
+
+      try {
+        const roomData = activeRooms.get(targetRoomId);
+        const sv = stateVector ? toUint8Array(stateVector) : undefined;
+        const diff = Y.encodeStateAsUpdate(roomData.doc, sv);
+        socket.emit('yjs-sync-step-1', Buffer.from(diff));
+      } catch (err) {
+        console.error('[Yjs Sync Request Error]:', err);
       }
     });
 
@@ -188,11 +234,13 @@ function initializeRoomSocket(io) {
       }
 
       try {
-        const updateUint8 = update instanceof Uint8Array ? update : new Uint8Array(update);
+        const updateUint8 = toUint8Array(update);
+        if (!updateUint8 || updateUint8.byteLength === 0) return;
+
         Y.applyUpdate(roomData.doc, updateUint8, socket.id);
 
         // Broadcast binary update to other peers in room
-        socket.to(targetRoomId).emit('yjs-update', update);
+        socket.to(targetRoomId).emit('yjs-update', Buffer.from(updateUint8));
       } catch (err) {
         console.error('[Yjs Update Apply Error]:', err);
       }

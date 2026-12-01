@@ -1,5 +1,5 @@
-import React, { useState, useEffect } from 'react';
-import { useParams, Link, useNavigate } from 'react-router-dom';
+import React, { useState } from 'react';
+import { useParams, Link } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { useCollaborativeEditor } from '../hooks/useCollaborativeEditor';
 import { useVoiceChat } from '../hooks/useVoiceChat';
@@ -23,13 +23,18 @@ import {
 
 export default function WorkspacePage() {
   const { roomId } = useParams();
-  const navigate = useNavigate();
-  const { user, loginAsGuest, isAuthenticated } = useAuth();
+  const { user, loginAsGuest, isAuthenticated, isLoading } = useAuth();
 
-  const [drawerOpen, setDrawerOpen] = useState(true);
-  const [copiedCode, setCopiedCode] = useState(false);
   const [guestAlias, setGuestAlias] = useState('');
   const [isJoiningGuest, setIsJoiningGuest] = useState(false);
+
+  if (isLoading) {
+    return (
+      <div className="min-h-screen bg-zinc-950 flex items-center justify-center">
+        <div className="w-6 h-6 border-2 border-zinc-700 border-t-zinc-200 rounded-full animate-spin"></div>
+      </div>
+    );
+  }
 
   // If visitor is not authenticated, prompt for guest alias
   if (!isAuthenticated || !user) {
@@ -83,6 +88,13 @@ export default function WorkspacePage() {
       </div>
     );
   }
+
+  return <WorkspaceIDE roomId={roomId} user={user} />;
+}
+
+function WorkspaceIDE({ roomId, user }) {
+  const [drawerOpen, setDrawerOpen] = useState(true);
+  const [copiedCode, setCopiedCode] = useState(false);
 
   // Collaborative editor hook
   const {
