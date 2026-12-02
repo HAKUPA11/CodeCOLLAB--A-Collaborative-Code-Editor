@@ -13,10 +13,17 @@ const app = express();
 const server = http.createServer(app);
 
 // Initialize Socket.io
-const clientUrl = process.env.CLIENT_URL || 'http://localhost:5173';
+const envClientUrls = (process.env.CLIENT_URL || '')
+  .split(',')
+  .map((url) => url.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
+const allowedOrigins = Array.from(
+  new Set([...envClientUrls, 'http://localhost:5173', 'http://127.0.0.1:5173'])
+);
+
 const io = new Server(server, {
   cors: {
-    origin: [clientUrl, 'http://localhost:5173', 'http://127.0.0.1:5173'],
+    origin: allowedOrigins,
     methods: ['GET', 'POST', 'PUT', 'DELETE'],
     credentials: true
   }
@@ -31,7 +38,7 @@ connectDB();
 // Middleware
 app.use(
   cors({
-    origin: [clientUrl, 'http://localhost:5173', 'http://127.0.0.1:5173'],
+    origin: allowedOrigins,
     credentials: true
   })
 );
@@ -45,6 +52,15 @@ if (process.env.NODE_ENV !== 'production') {
     next();
   });
 }
+
+// Root endpoint (useful for Render wake-up & quick browser checks)
+app.get('/', (req, res) => {
+  res.status(200).json({
+    status: 'ok',
+    service: 'collaborative-editor-server',
+    health: '/api/health'
+  });
+});
 
 // Health check endpoint
 app.get('/api/health', (req, res) => {
